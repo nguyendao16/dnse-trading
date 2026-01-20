@@ -181,12 +181,12 @@ def data_filter(df):
     
     df['BienDong'] = df['ThayDoi'].apply(clean_change)
     df.drop(columns=['ThayDoi'], inplace=True)
-    print(df)
+
     return df
     
 
 if __name__ == "__main__":
-    symbol = "GAS"
+    symbol = "DDD"
     start_date = "01/01/2026"
     end_date = date.today()
     

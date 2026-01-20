@@ -1,3 +1,6 @@
 __pycache__
 .env
 trading.log
+stock_history.log
+stock_history.db
+order.db
