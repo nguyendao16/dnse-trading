@@ -2,6 +2,8 @@ import logging
 import sqlite3  # Thư viện để kết nối database
 import pandas as pd
 import pandas_ta as ta
+import csv
+import os
 from datetime import datetime, timedelta, date
 from dnse import DNSE
 from orders.order_manager import OrderManager
@@ -220,26 +222,31 @@ class Logic:
             """
             
             df = pd.read_sql_query(query, conn)
-            print(df.head(10))
             
             if df is None or df.empty:
                 logger.warning(f"No history data found in DB for {symbol}")
                 return
 
             # 5. Chuẩn hóa dữ liệu (Mapping cột cho khớp logic cũ)
-            # Code cũ dùng index là Time (datetime), ta cần convert
+            # Code cũ dùng index là time (datetime), ta cần convert
             
             df.rename(columns={'date': 'time'}, inplace=True)
-            df['Time'] = pd.to_datetime(df['Time'])
-            df.set_index('Time', inplace=True)
+            df['time'] = pd.to_datetime(df['time'])
+            df.set_index('time', inplace=True)
             
             cols_to_float = ['open', 'high', 'low', 'close', 'volume']
             df[cols_to_float] = df[cols_to_float].astype(float)
+            price_cols = ['open', 'high', 'low', 'close']
+            for col in price_cols:
+                # Kiểm tra xem giá trị trung bình có nhỏ hơn 1000 không để tránh nhân nhầm
+                # Hoặc nhân trực tiếp các dòng < 1000
+                df.loc[df[col] < 1000, col] *= 1000
+            # ---------------------
 
             self._calculate_indicators(df)
 
             self.data_store[symbol] = df
-            logger.info(f"Loaded {len(df)} candles for {symbol} from DB. Last Close: {df.iloc[-1]['Close']}")
+            logger.info(f"Loaded {len(df)} candles for {symbol} from DB. Last close: {df.iloc[-1]['close']}")
             
         except Exception as e:
             logger.error(f'Error loading history for {symbol} from DB: {e}')
@@ -260,10 +267,12 @@ class Logic:
         # 2. Bollinger Bands (20, 2)
         bb = ta.bbands(df['close'], length=20, std=2)
         if bb is not None:
-            df = pd.concat([df, bb], axis=1)
+            # Gán từng cột từ kết quả bb vào df gốc để giữ tham chiếu
+            for col in bb.columns:
+                df[col] = bb[col]
         
-        # --- BỔ SUNG MA20 Ở ĐÂY ---
         # 3. MA20 (Xu hướng ngắn hạn)
+        # Bây giờ df vẫn là object gốc, nên MA20 sẽ được lưu lại
         df['MA20'] = ta.sma(df['close'], length=20)
         
         # 4. MA50 (Xu hướng trung hạn)
@@ -276,9 +285,10 @@ class Logic:
         try:
             candle = df.iloc[-1]
             rsi = candle.get('RSI')
-            lower_band = candle.get('BBL_20_2.0') 
+            lower_band_col = [c for c in df.columns if c.startswith('BBL_')][0]
+            lower_band = candle.get(lower_band_col)
             ma20 = candle.get('MA20')
-            
+            #logger.info(f'{candle} {rsi} {lower_band} {ma20}')
             if rsi is None or lower_band is None or ma20 is None: return
 
             # --- LOGIC GIAO DỊCH ---
@@ -288,9 +298,9 @@ class Logic:
             # 2. Giá chạm dải băng dưới (Bắt đáy)
             is_touching_support = current_price <= lower_band
             
-            # 3. (Mới) Bộ lọc xu hướng: Ví dụ bạn chỉ muốn bắt đáy khi 
+            # 3. Bộ lọc xu hướng: Ví dụ chỉ muốn bắt đáy khi 
             # xu hướng ngắn hạn vẫn tốt (giá không cách quá xa MA20 hoặc một logic nào đó)
-            # Ở đây mình ví dụ đơn giản: In ra thông tin MA20 để tham khảo
+            # Ở đây ví dụ đơn giản: In ra thông tin MA20 để tham khảo
             
             active_orders = len(self.order_manager.active_orders)
             MAX_POSITIONS = 2
@@ -307,7 +317,33 @@ class Logic:
                     is_already_ordered = any(o['symbol'] == symbol for o in self.order_manager.active_orders.values())
                     if not is_already_ordered:
                         logger.info(f"PLACING BUY ORDER FOR {symbol}")
-                        self.dnse.order(symbol=symbol, side='NB', orderType='LO', price=current_price, quantity=100)
+                        #self.dnse.order(symbol=symbol, side='NB', orderType='LO', price=current_price, quantity=100)
+                        
+                        # Ghi thông tin order vào CSV
+                        order_data = {
+                            'timestamp': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                            'symbol': symbol,
+                            'side': 'NB',
+                            'orderType': 'LO',
+                            'price': current_price,
+                            'quantity': 100
+                        }
+                        
+                        csv_file = 'orders.csv'
+                        file_exists = os.path.isfile(csv_file)
+                        
+                        try:
+                            with open(csv_file, 'a', newline='', encoding='utf-8') as f:
+                                writer = csv.DictWriter(f, fieldnames=['timestamp', 'symbol', 'side', 'orderType', 'price', 'quantity'])
+                                if not file_exists:
+                                    writer.writeheader()
+                                writer.writerow(order_data)
+                            logger.info(f"Order saved to {csv_file}")
+                        except Exception as e:
+                            logger.error(f"Failed to save order to CSV: {e}")
+                        
+                        
+                        
         except Exception as e:
             logger.error(f"Error checking signals for {symbol}: {e}")
 
@@ -327,9 +363,9 @@ class Logic:
             if symbol in self.data_store:
                 df = self.data_store[symbol]
                 last_idx = df.index[-1]
-                df.at[last_idx, 'Close'] = current_price
-                if current_price > df.at[last_idx, 'High']: df.at[last_idx, 'High'] = current_price
-                if current_price < df.at[last_idx, 'Low']: df.at[last_idx, 'Low'] = current_price
+                df.at[last_idx, 'close'] = current_price
+                if current_price > df.at[last_idx, 'high']: df.at[last_idx, 'high'] = current_price
+                if current_price < df.at[last_idx, 'low']: df.at[last_idx, 'low'] = current_price
 
                 self._calculate_indicators(df)
                 if session_id == 'TRADING_SESSION_ID_40':

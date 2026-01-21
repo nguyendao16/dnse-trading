@@ -287,6 +287,12 @@ class DNSE:
                 self._is_socket_running = True
             else:
                 logger.error(f"Failed to connect to MQTT Broker, return code {rc}")
+                self._is_socket_running = False
+        
+        def on_disconnect(client, userdata, disconnect_flags, rc, properties):
+            if rc != 0:
+                logger.warning(f"Unexpected disconnection from MQTT Broker, return code {rc}")
+            self._is_socket_running = False
 
         def on_message(client, userdata, msg):
             try:
@@ -297,6 +303,7 @@ class DNSE:
                 logger.error(f"Error parsing message: {e}")
 
         self.mqtt_client.on_connect = on_connect
+        self.mqtt_client.on_disconnect = on_disconnect
         self.mqtt_client.on_message = on_message
 
         try:

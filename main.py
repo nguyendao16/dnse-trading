@@ -40,25 +40,29 @@ def main():
         dnse.trading_setup()
         logic = Logic(dnse=dnse, order_manager=order_manager, db_path='./cafeF/stock_history.db')
 
-        my_portfolio = ['FPT', 'VRE', 'ACB'] 
+        my_portfolio = [
+    'ACB', 'BCM', 'BID', 'CTG', 'DGC', 'FPT', 'GAS', 'GVR', 'HDB', 'HPG',
+    'LPB', 'MBB', 'MSN', 'MWG', 'PLX', 'SAB', 'SHB', 'SSB', 'SSI', 'STB',
+    'TCB', 'TPB', 'VCB', 'VHM', 'VIB', 'VIC', 'VJC', 'VNM', 'VPB', 'VRE'
+]
         
-        logger.info('Loading historical data from vnstock...')
+        logger.info('Loading historical data from database...')
         logic.load_portfolio(my_portfolio)
 
         logger.info('Starting WebSocket...')
-        dnse.start_websocket(on_message_callback=lambda data: None) 
+        # Pass logic.receive_data directly as callback
+        dnse.start_websocket(on_message_callback=logic.receive_data) 
         time.sleep(2)
         
+        if not dnse.mqtt_client or not dnse.mqtt_client.is_connected():
+            logger.error("WebSocket failed to connect. Exiting...")
+            return
 
         for symbol in my_portfolio:
             topic = f"plaintext/quotes/krx/mdds/stockinfo/v1/roundlot/symbol/{symbol}"
             dnse.subscribe_market_data(topic)
             logger.info(f"Subscribed to {symbol}")
-            time.sleep(0.5)
-
-        dnse.mqtt_client.on_message = lambda client, userdata, msg: logic.receive_data(
-            __import__('json').loads(msg.payload.decode())
-        )
+            time.sleep(2)
         
         logger.info('BOT IS RUNNING & READY TO TRADE')
         while True:
